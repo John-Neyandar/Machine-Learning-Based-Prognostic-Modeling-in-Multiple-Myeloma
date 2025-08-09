@@ -1,0 +1,415 @@
+---
+title: "Dataset 2"
+author: "John Neyandar"
+date: "2025-08-01"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+# Install Bioconductor tools (if you haven't yet)
+if (!requireNamespace("BiocManager", quietly = TRUE))
+    install.packages("BiocManager")
+
+# Install GEOquery and limma for analysis
+BiocManager::install("GEOquery")
+BiocManager::install("limma")
+```
+
+```{r}
+library(GEOquery)
+
+# Download and load series matrix
+gse2 <- getGEO("GSE13591", GSEMatrix = TRUE)
+exprSet2 <- exprs(gse2[[1]])
+meta2 <- pData(gse2[[1]])
+
+# Check shape
+dim(exprSet2)
+head(colnames(exprSet2))
+head(rownames(meta2))
+```
+
+
+```{r}
+# Step 2 - Assign Group labels and filter unwanted rows
+
+# Keep only samples that are Healthy Donors or MM Patients
+keep_rows <- grepl("normal donor", meta2$source_name_ch1, ignore.case = TRUE) |
+             grepl("multiple myeloma", meta2$source_name_ch1, ignore.case = TRUE)
+
+meta2 <- meta2[keep_rows, ]
+exprSet2 <- exprSet2[, keep_rows]  # subset expression data to same samples
+
+# Assign groups
+meta2$Group <- ifelse(
+  grepl("normal donor", meta2$source_name_ch1, ignore.case = TRUE),
+  "Healthy",
+  "MM"
+)
+
+meta2$Group <- factor(meta2$Group)
+
+# Confirm results
+table(meta2$Group)
+```
+```{r}
+# Ensure the columns match between expression data and metadata
+exprSet2 <- exprSet2[, rownames(meta2)]
+
+# Transpose so that samples are rows
+expr_df <- as.data.frame(t(exprSet2))
+
+# Attach the group labels
+expr_df$Group <- meta2$Group
+```
+
+```{r}
+expr_df2 <- as.data.frame(t(exprSet2))  # transpose
+expr_df2$Group <- meta2$Group
+```
+```
+
+```{r}
+#dataset 2
+# Perform PCA (excluding the Group column)
+pca_result <- prcomp(expr_df[, -ncol(expr_df)], scale. = TRUE)
+
+# Plot PCA
+library(ggplot2)
+pca_df <- as.data.frame(pca_result$x)
+pca_df$Group <- expr_df$Group
+
+ggplot(pca_df, aes(x = PC1, y = PC2, color = Group)) +
+  geom_point(size = 2) +
+  labs(title = "PCA: MM vs Healthy", x = "PC1", y = "PC2") +
+  theme_minimal()
+```
+
+
+```{r}
+library(pheatmap)
+
+# Calculate variance of each gene
+gene_var <- apply(exprSet2, 1, var)
+
+# Select top 100 most variable genes
+top_genes <- names(sort(gene_var, decreasing = TRUE))[1:100]
+
+# Subset expression data
+expr_top <- exprSet2[top_genes, ]
+
+# Create annotation for heatmap
+annotation_col <- data.frame(Group = meta2$Group)
+rownames(annotation_col) <- colnames(expr_top)
+
+# Plot heatmap
+heatmap_plot <- pheatmap(log2(expr_top + 1), 
+         annotation_col = annotation_col, 
+         show_rownames = FALSE,
+         scale = "row",
+         clustering_distance_cols = "euclidean",
+         clustering_method = "complete",
+         main = "Top 100 Variable Genes Heatmap")
+
+png("heatmap_variable_genes.png", 
+    width = 10, 
+    height = 8, 
+    units = "in", 
+    res = 300)
+grid::grid.newpage()
+grid::grid.draw(heatmap_plot$gtable)
+dev.off()
+```
+
+```{r}
+# Calculate mean expression for each sample
+mean_expr <- colMeans(exprSet2)
+
+# Create a color vector for groups
+group_colors <- ifelse(meta2$Group == "MM", "red", "green")
+
+# Draw the boxplot with labels
+boxplot(mean_expr,
+        main = "Mean Expression per Sample",
+        ylab = "Mean Expression",
+        xaxt = "n",   # turn off x-axis labels
+        col = group_colors)
+
+# Add x-axis labels (sample names)
+axis(1, at = 1:length(mean_expr), labels = colnames(exprSet2), las = 2, cex.axis = 0.6)
+
+```
+
+```{r}
+#dataset 2
+# Load limma
+library(limma)
+
+# Ensure Group is a factor
+meta2$Group <- factor(meta2$Group)
+
+# Create design matrix
+design <- model.matrix(~ 0 + meta2$Group)
+colnames(design) <- levels(meta2$Group)
+
+# Fit the linear model
+fit <- lmFit(exprSet2, design)
+
+# Create contrast (MM vs Healthy)
+contrast.matrix <- makeContrasts(MMvsHealthy = MM - Healthy, levels = design)
+
+# Fit contrast and apply empirical Bayes
+fit2 <- contrasts.fit(fit, contrast.matrix)
+fit2 <- eBayes(fit2)
+
+# Get top differentially expressed genes
+topTable_results <- topTable(fit2, number = Inf, adjust.method = "fdr")
+
+# View top results
+head(topTable_results)
+
+# Set thresholds
+sig_genes <- topTable_results[topTable_results$adj.P.Val < 0.05 & abs(topTable_results$logFC) > 1, ]
+cat("Significant genes:", nrow(sig_genes), "\n")
+
+```
+
+
+
+```{r}
+#dataset 2
+# Load library
+library(ggplot2)
+
+# Create a data frame for volcano plot
+volcano_df <- topTable_results
+volcano_df$gene <- rownames(volcano_df)
+
+# Add significance classification
+volcano_df$Significance <- "Not Significant"
+volcano_df$Significance[volcano_df$adj.P.Val < 0.05 & abs(volcano_df$logFC) > 1] <- "Significant"
+
+# Volcano plot
+ggplot(volcano_df, aes(x = logFC, y = -log10(adj.P.Val), color = Significance)) +
+  geom_point(alpha = 0.6, size = 1.2) +
+  scale_color_manual(values = c("gray", "red")) +
+  theme_minimal() +
+  labs(
+    title = "Volcano Plot of Differential Expression",
+    x = "Log2 Fold Change",
+    y = "-Log10 Adjusted P-Value"
+  ) +
+  theme(
+    plot.title = element_text(hjust = 0.5),
+    legend.title = element_blank()
+  )
+
+```
+
+
+
+
+```{r}
+# Filter meta2 and exprSet2 to only Healthy and MM
+valid_samples <- meta2$Group %in% c("Healthy", "MM")
+meta2 <- meta2[valid_samples, ]
+exprSet2 <- exprSet2[, valid_samples]
+
+# Redo expr_df2 with clean subset
+expr_df2 <- as.data.frame(t(exprSet2))
+expr_df2$Group <- meta2$Group
+
+# Final ML-ready dataframe
+ml_df2 <- expr_df2
+```
+
+
+```{r}
+library(dplyr)
+
+# Separate classes
+healthy <- ml_df2 %>% filter(Group == "Healthy")
+mm <- ml_df2 %>% filter(Group == "MM")
+
+# Upsample healthy to match MM count
+set.seed(123)
+healthy_upsampled <- healthy %>% slice_sample(n = nrow(mm), replace = TRUE)
+
+# Combine into balanced dataset
+balanced_data2 <- bind_rows(healthy_upsampled, mm)
+
+# Shuffle
+balanced_data2 <- balanced_data2 %>% slice_sample(prop = 1)
+
+```
+
+```{r}
+# Train/test split
+set.seed(123)
+train_idx2 <- createDataPartition(balanced_data2$Group, p = 0.7, list = FALSE)
+train2 <- balanced_data2[train_idx2, ]
+test2 <- balanced_data2[-train_idx2, ]
+```
+
+
+```{r}
+library(caret)
+nzv <- nearZeroVar(train2[, -which(names(train2) == "Group")])
+filtered_train <- train2[, -nzv]
+filtered_train$Group <- train2$Group
+```
+
+
+```{r}
+library(caret)
+preProc <- preProcess(train2[, -which(names(train2) == "Group")], method = 'pca', pcaComp = 50)
+train_pca <- predict(preProc, train2[, -which(names(train2) == "Group")])
+train_pca$Group <- train2$Group
+
+rf_model2 <- randomForest(Group ~ ., data = train_pca, ntree = 500)
+```
+
+
+```{r}
+# Load required libraries
+library(randomForest)
+library(caret)
+library(pROC)
+library(ggplot2)
+library(dplyr)
+
+# --------------------------------------
+# 1. Manual Upsampling to Balance Classes
+# --------------------------------------
+
+# Separate classes
+healthy <- ml_df2 %>% filter(Group == "Healthy")
+mm <- ml_df2 %>% filter(Group == "MM")
+
+# Upsample Healthy to match MM count
+set.seed(123)
+healthy_upsampled <- healthy %>% slice_sample(n = nrow(mm), replace = TRUE)
+
+# Combine and shuffle
+balanced_data2 <- bind_rows(healthy_upsampled, mm) %>% 
+  slice_sample(prop = 1)
+
+# Check class distribution
+cat("Balanced class distribution (Dataset 2):\n")
+print(table(balanced_data2$Group))
+
+# --------------------------------------
+# 2. Optional: Reduce dimensionality (top 500 variable genes)
+# --------------------------------------
+
+# Exclude Group column when computing variance
+gene_vars <- apply(balanced_data2[, -ncol(balanced_data2)], 2, var)
+top_genes <- names(sort(gene_vars, decreasing = TRUE))[1:500]
+
+# Subset to top 500 genes + Group
+balanced_data2 <- balanced_data2[, c(top_genes, "Group")]
+
+# --------------------------------------
+# 3. Train-Test Split (70-30 stratified)
+# --------------------------------------
+
+set.seed(123)
+train_idx2 <- createDataPartition(balanced_data2$Group, p = 0.7, list = FALSE)
+train2 <- balanced_data2[train_idx2, ]
+test2 <- balanced_data2[-train_idx2, ]
+
+cat("\nTraining set distribution (Dataset 2):\n")
+print(table(train2$Group))
+cat("\nTest set distribution (Dataset 2):\n")
+print(table(test2$Group))
+
+# --------------------------------------
+# 4. Train Random Forest
+# --------------------------------------
+
+set.seed(123)
+rf_model2 <- randomForest(Group ~ .,
+                          data = train2,
+                          ntree = 500,
+                          mtry = floor(sqrt(ncol(train2) - 1)),
+                          importance = TRUE)
+
+# --------------------------------------
+# 5. Feature Importance
+# --------------------------------------
+
+imp2 <- importance(rf_model2, type = 2)
+imp_df2 <- data.frame(
+  Gene = rownames(imp2),
+  Importance = imp2[, "MeanDecreaseGini"],
+  stringsAsFactors = FALSE
+) %>%
+  arrange(desc(Importance))
+
+cat("\nTop 20 important genes (Dataset 2):\n")
+print(head(imp_df2, 20))
+
+# --------------------------------------
+# 6. Model Evaluation
+# --------------------------------------
+
+pred2 <- predict(rf_model2, newdata = test2)
+conf_matrix2 <- confusionMatrix(pred2, test2$Group, positive = "Healthy")
+
+cat("\nConfusion Matrix (Dataset 2):\n")
+print(conf_matrix2)
+
+# --------------------------------------
+# 7. Visualization
+# --------------------------------------
+
+# Top 20 important genes bar plot
+ggplot(head(imp_df2, 20), aes(x = reorder(Gene, Importance), y = Importance)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  coord_flip() +
+  labs(title = "Top 20 Important Genes (Dataset 2)", 
+       x = "Gene", 
+       y = "Mean Decrease Gini") +
+  theme_minimal()
+
+# ROC Curve
+pred_prob2 <- predict(rf_model2, newdata = test2, type = "prob")
+roc_obj2 <- roc(response = test2$Group, predictor = pred_prob2[, "Healthy"])
+plot(roc_obj2, main = paste("ROC Curve (AUC =", round(auc(roc_obj2), 3), ")"))
+cat("\nAUC (Dataset 2):", auc(roc_obj2), "\n")
+
+# --------------------------------------
+# 8. Save Results
+# --------------------------------------
+
+write.csv(imp_df2, "gene_importance_dataset2.csv", row.names = FALSE)
+saveRDS(rf_model2, "rf_model_dataset2.rds")
+
+# --------------------------------------
+# 9. Optional: Cross-Validation (use with caution on high-dimensional data)
+# --------------------------------------
+
+set.seed(123)
+ctrl2 <- trainControl(method = "cv",
+                      number = 10,
+                      classProbs = TRUE,
+                      summaryFunction = twoClassSummary)
+
+cv_model2 <- train(Group ~ .,
+                   data = balanced_data2,
+                   method = "rf",
+                   ntree = 500,
+                   metric = "ROC",
+                   trControl = ctrl2)
+
+cat("\nCross-validated results (Dataset 2):\n")
+print(cv_model2$results)
+
+```
+
+
+

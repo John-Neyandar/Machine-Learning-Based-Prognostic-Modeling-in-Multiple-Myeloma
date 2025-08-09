@@ -1,0 +1,331 @@
+---
+title: "Untitled"
+author: "John Neyandar"
+date: "2025-06-13"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+setwd("C:/Users/johnn/Downloads/Project")
+```
+
+```{r}
+# Install Bioconductor tools (if you haven't yet)
+if (!requireNamespace("BiocManager", quietly = TRUE))
+    install.packages("BiocManager")
+
+# Install GEOquery and limma for analysis
+BiocManager::install("GEOquery")
+BiocManager::install("limma")
+
+```
+
+```{r}
+library(GEOquery)
+
+# Download dataset
+gse <- getGEO("GSE39754", GSEMatrix = TRUE)
+
+length(gse)  
+exprSet <- exprs(gse[[1]])  # Gene expression matrix
+```
+
+
+```{r}
+# Check dimension
+dim(exprSet)         # Rows = genes, columns = samples
+
+# View sample expression values
+head(exprSet[, 1:5])
+
+```
+
+```{r}
+# Check match between expression sample names and metadata
+colnames(exprSet)[1:5]
+meta$geo_accession[1:5]
+
+# Match meta rows to expression columns (based on GEO accession)
+meta <- meta[match(colnames(exprSet), meta$geo_accession), ]
+
+# Check if alignment worked
+stopifnot(all(meta$geo_accession == colnames(exprSet)))
+
+# Assign rownames safely
+rownames(meta) <- meta$geo_accession
+
+```
+
+```{r}
+# Clinical and sample data
+meta <- pData(gse[[1]])
+
+# View metadata
+View(meta)
+
+# Check group labels (e.g., MM vs Control)
+table(meta$characteristics_ch1)
+
+```
+
+```{r}
+# Extract group info
+group <- ifelse(grepl("Healthy", meta$characteristics_ch1), "Healthy", "MM")
+
+# Add to metadata
+meta$group <- factor(group)
+
+```
+
+```{r}
+# Check range
+range(exprSet)
+
+# Log2 transform if values are large
+exprSet <- log2(exprSet + 1)
+
+```
+
+
+
+```{r}
+library(pheatmap)
+
+# Calculate variance of each gene
+gene_var <- apply(exprSet2, 1, var)
+
+# Select top 100 most variable genes
+top_genes <- names(sort(gene_var, decreasing = TRUE))[1:100]
+
+# Subset expression data
+expr_top <- exprSet2[top_genes, ]
+
+# Create annotation for heatmap
+annotation_col <- data.frame(Group = meta2$Group)
+rownames(annotation_col) <- colnames(expr_top)
+
+# Plot heatmap
+pheatmap(log2(expr_top + 1), 
+         annotation_col = annotation_col, 
+         show_rownames = FALSE,
+         scale = "row",
+         clustering_distance_cols = "euclidean",
+         clustering_method = "complete",
+         main = "Top 100 Variable Genes Heatmap")
+
+```
+
+
+
+```{r}
+#dataset 1
+# Transpose data for PCA (samples as rows)
+t_expr <- t(exprSet)
+
+# Run PCA
+pca <- prcomp(t_expr, scale. = TRUE)
+
+# Plot PCA
+library(ggplot2)
+df_pca <- data.frame(PC1 = pca$x[,1], PC2 = pca$x[,2], Group = meta$group)
+
+ggplot(df_pca, aes(PC1, PC2, color = Group)) +
+  geom_point(size = 4) +
+  theme_minimal() +
+  labs(title = "PCA of GSE39754", x = "PC1", y = "PC2")
+
+```
+
+
+
+```{r}
+#dataset 1
+library(pheatmap)
+
+# Select top 100 most variable genes
+var_genes <- apply(exprSet, 1, var)
+top_genes <- head(order(var_genes, decreasing = TRUE), 100)
+
+# Create annotation dataframe — double check row names!
+annotation_col <- data.frame(Group = meta$group)
+rownames(annotation_col) <- colnames(exprSet)  # Match sample names
+
+# Plot heatmap
+pheatmap(exprSet[top_genes, ],
+         annotation_col = annotation_col,
+         show_rownames = FALSE,
+         scale = "row",
+         main = "Top 100 Variable Genes in MM vs Healthy")
+
+
+```
+
+```{r}
+#dataset 1
+library(limma)
+
+# Design matrix for MM vs Healthy
+group <- factor(meta$group)
+design <- model.matrix(~0 + group)
+colnames(design) <- levels(group)
+
+# Fit linear model
+fit <- lmFit(exprSet, design)
+contrast.matrix <- makeContrasts(MMvsHealthy = MM - Healthy, levels = design)
+fit2 <- contrasts.fit(fit, contrast.matrix)
+fit2 <- eBayes(fit2)
+
+# Extract DEGs
+deg_results <- topTable(fit2, adjust = "fdr", number = Inf)
+head(deg_results)  # View top genes
+
+# Filter significant genes
+sig_genes <- subset(deg_results, adj.P.Val < 0.05 & abs(logFC) > 1)
+
+# Top 100 by smallest adjusted p-value
+top_100 <- head(rownames(sig_genes[order(sig_genes$adj.P.Val), ]), 100)
+expr_filtered <- exprSet[top_100, ]
+ml_df <- as.data.frame(t(expr_filtered))
+ml_df$Group <- meta$group
+
+```
+
+```{r}
+
+
+library(EnhancedVolcano)
+
+EnhancedVolcano(
+  deg_results,
+  lab = rownames(deg_results),
+  x = 'logFC',
+  y = 'P.Value',
+  title = 'Differential Expression: MM vs Healthy',
+  pCutoff = 0.05,
+  FCcutoff = 1,
+  labSize = 0,          # Set to 0 to hide all labels
+  pointSize = 2         # Adjust point size
+)
+
+```
+
+```{r}
+
+# Load required packages
+required_packages <- c("randomForest", "caret", "ggplot2", "dplyr", "ROSE", "pROC")
+new_packages <- required_packages[!(required_packages %in% installed.packages()[,"Package"])]
+if(length(new_packages)) install.packages(new_packages)
+
+suppressPackageStartupMessages({
+  library(randomForest)
+  library(caret)
+  library(ggplot2)
+  library(dplyr)
+  library(ROSE)
+  library(pROC)
+})
+
+# 1. Data Preparation 
+colnames(ml_df) <- make.names(colnames(ml_df))
+ml_df$Group <- as.factor(ml_df$Group)
+
+cat("Original class distribution:\n")
+print(table(ml_df$Group))
+
+# 2. Address Class Imbalance with ROSE 
+set.seed(123)
+N_minority <- sum(ml_df$Group == "Healthy")
+N_majority <- sum(ml_df$Group == "MM")
+
+balanced_data <- ovun.sample(Group ~ .,
+                           data = ml_df,
+                           method = "both",
+                           N = 2*N_minority + 1.5*N_majority,
+                           p = 0.5,
+                           seed = 123)$data
+
+cat("\nClass distribution after balancing:\n")
+print(table(balanced_data$Group))
+
+# 3. Train-Test Split with Stratification (70-30) 
+set.seed(123)
+train_idx <- createDataPartition(balanced_data$Group, p = 0.7, list = FALSE)
+train <- balanced_data[train_idx, ]
+test <- balanced_data[-train_idx, ]
+
+cat("\nTraining set distribution:\n")
+print(table(train$Group))
+cat("\nTest set distribution:\n")
+print(table(test$Group))
+
+# 4. Train Random Forest
+set.seed(123)
+rf_model <- randomForest(Group ~ .,
+                       data = train,
+                       ntree = 500,
+                       mtry = floor(sqrt(ncol(train) - 1)),
+                       importance = TRUE)
+
+# 5. Feature Importance
+imp <- randomForest::importance(rf_model, type = 2)
+imp_df <- data.frame(
+  Gene = rownames(imp),
+  Importance = imp[, "MeanDecreaseGini"],
+  stringsAsFactors = FALSE
+) %>% arrange(desc(Importance))
+
+cat("\nTop 20 important genes:\n")
+print(head(imp_df, 20))
+
+# 6. Model Evaluation
+pred <- predict(rf_model, newdata = test)
+conf_matrix <- confusionMatrix(pred, test$Group, positive = "Healthy")
+cat("\nConfusion Matrix:\n")
+print(conf_matrix)
+
+# 7. Visualization
+# Feature importance plot
+ggplot(head(imp_df, 20), aes(x = reorder(Gene, Importance), y = Importance)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  coord_flip() +
+  labs(title = "Top 20 Important Genes", 
+       x = "Gene", 
+       y = "Mean Decrease Gini") +
+  theme_minimal()
+
+# ROC Curve (with fixed syntax)
+pred_prob <- predict(rf_model, newdata = test, type = "prob")
+roc_obj <- roc(response = test$Group, predictor = pred_prob[, "Healthy"])
+plot(roc_obj, main = paste("ROC Curve (AUC =", round(auc(roc_obj), 3), ")"))
+cat("\nAUC:", auc(roc_obj), "\n")
+
+# 8. Save Results
+write.csv(imp_df, "gene_importance.csv", row.names = FALSE)
+saveRDS(rf_model, "rf_model.rds")
+
+# 9. Cross-Validation
+set.seed(123)
+ctrl <- caret::trainControl(method = "cv",
+                            number = 10,
+                            classProbs = TRUE,
+                            summaryFunction = twoClassSummary)
+
+cv_model <- caret::train(Group ~ .,
+                         data = balanced_data,
+                         method = "rf",
+                         ntree = 500,
+                         metric = "ROC",
+                         trControl = ctrl)
+
+cat("\nCross-validated results:\n")
+print(cv_model$results)
+
+```
+
+
+
+
+
+
+
